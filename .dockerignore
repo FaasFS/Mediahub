@@ -1,0 +1,15 @@
+node_modules
+.next
+dist
+src/generated
+.env
+.env.*
+!.env.example
+.git
+backups
+*.tsbuildinfo
+release
+windows
+.github
+docker
+scripts

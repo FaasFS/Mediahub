@@ -1,0 +1,261 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  ADMIN
+  USER
+}
+
+enum MediaType {
+  MOVIE
+  TV
+}
+
+enum AnimeLevel {
+  DEFINITELY
+  LIKELY
+  POSSIBLY
+  NOT
+}
+
+enum RequestStatus {
+  PENDING
+  APPROVED
+  SENT
+  MONITORED
+  SEARCHING
+  DOWNLOADING
+  AVAILABLE
+  FAILED
+  DECLINED
+  CANCELLED
+}
+
+model User {
+  id            String         @id @default(cuid())
+  username      String         @unique
+  passwordHash  String
+  role          Role           @default(USER)
+  disabled      Boolean        @default(false)
+  createdAt     DateTime       @default(now())
+  sessions      Session[]
+  requests      Request[]      @relation("requester")
+  decisions     Request[]      @relation("decider")
+  notifications Notification[]
+}
+
+/// Only the SHA-256 of the session token is stored.
+model Session {
+  tokenHash String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+/// One row per routing slot: radarr, radarr-anime, sonarr, sonarr-anime.
+model Instance {
+  id                  String        @id
+  name                String
+  url                 String        @default("")
+  apiKeyEnc           String?
+  enabled             Boolean       @default(false)
+  defaultProfileId    Int?
+  rootFolder          String?
+  languageProfileId   Int?
+  monitored           Boolean       @default(true)
+  searchOnAdd         Boolean       @default(true)
+  minimumAvailability String        @default("released")
+  profile2160         Int?
+  profile1080         Int?
+  profile720          Int?
+  version             String?
+  lastOkAt            DateTime?
+  lastError           String?
+  lastErrorAt         DateTime?
+  lastSyncAt          DateTime?
+  queue               Json?
+  updatedAt           DateTime      @updatedAt
+  library             LibraryItem[]
+  requests            Request[]
+}
+
+/// id is "movie:<tmdbId>" or "tv:<tmdbId>".
+model Media {
+  id             String       @id
+  type           MediaType
+  tmdbId         Int
+  tvdbId         Int?
+  imdbId         String?
+  title          String
+  year           Int?
+  summary        Json
+  details        Json?
+  detailsAt      DateTime?
+  animeLevel     AnimeLevel?
+  animeScore     Int?
+  animeSignals   Json?
+  /// true once classified from full details rather than search data
+  animeFull      Boolean      @default(false)
+  animeOverride  Boolean?
+  overrideReason String?
+  aiEstimate     Json?
+  updatedAt      DateTime     @updatedAt
+  titles         MediaTitle[]
+  requests       Request[]
+  sourceSpec     SourceSpec?
+
+  @@index([type, tmdbId])
+  @@index([type, tvdbId])
+}
+
+/// Local fuzzy-search index (trigram index is created in the SQL migration).
+model MediaTitle {
+  mediaId    String
+  normalized String
+  media      Media  @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+
+  @@id([mediaId, normalized])
+}
+
+/// Facts about a title's master, entered by an administrator with a citation.
+model SourceSpec {
+  mediaId    String   @id
+  media      Media    @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+  native4k   Boolean?
+  masterNote String?
+  hdrFormats String[]
+  sourceUrl  String?
+  updatedBy  String
+  updatedAt  DateTime @updatedAt
+}
+
+model LibraryItem {
+  instanceId   String
+  arrId        Int
+  type         MediaType
+  tmdbId       Int?
+  tvdbId       Int?
+  imdbId       String?
+  title        String
+  year         Int?
+  poster       String?
+  monitored    Boolean
+  hasFile      Boolean
+  percent      Int       @default(0)
+  sizeOnDisk   BigInt    @default(0)
+  quality      String?
+  resolution   Int?
+  hdr          String?
+  addedAt      DateTime?
+  lastSeenSync DateTime
+  instance     Instance  @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+
+  @@id([instanceId, arrId])
+  @@index([type, tmdbId])
+  @@index([type, tvdbId])
+  @@index([hasFile, addedAt])
+}
+
+model Request {
+  id               String         @id @default(cuid())
+  mediaId          String
+  media            Media          @relation(fields: [mediaId], references: [id])
+  status           RequestStatus
+  /// true = anime route, false = regular route
+  anime            Boolean
+  routeReason      String
+  routeOverridden  Boolean        @default(false)
+  needsReview      Boolean        @default(false)
+  instanceId       String
+  instance         Instance       @relation(fields: [instanceId], references: [id])
+  resolution       Int
+  qualityReason    String
+  qualityProfileId Int?
+  profileName      String?
+  rootFolder       String?
+  /// empty = all regular seasons
+  seasons          Int[]
+  arrId            Int?
+  error            String?
+  attempts         Int            @default(0)
+  requestedById    String?
+  requestedBy      User?          @relation("requester", fields: [requestedById], references: [id], onDelete: SetNull)
+  decidedById      String?
+  decidedBy        User?          @relation("decider", fields: [decidedById], references: [id], onDelete: SetNull)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  events           RequestEvent[]
+
+  @@index([status, createdAt])
+  @@index([requestedById])
+}
+
+model RequestEvent {
+  id        String        @id @default(cuid())
+  requestId String
+  request   Request       @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  status    RequestStatus
+  message   String
+  createdAt DateTime      @default(now())
+
+  @@index([requestId, createdAt])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event     String
+  title     String
+  body      String
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt, createdAt])
+}
+
+/// id is telegram | discord | email. Settings are encrypted because they hold secrets.
+model NotificationChannel {
+  id          String    @id
+  enabled     Boolean   @default(false)
+  configEnc   String?
+  events      String[]
+  lastOkAt    DateTime?
+  lastError   String?
+  lastErrorAt DateTime?
+}
+
+model Setting {
+  key   String @id
+  value Json
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  actor     String
+  action    String
+  target    String?
+  detail    Json?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+/// Optional import of IMDb's official non-commercial ratings dataset.
+model ImdbRating {
+  imdbId String @id
+  rating Float
+  votes  Int
+}

@@ -1,0 +1,87 @@
+name: unified-media-hub
+
+x-app: &app
+  # Uses the published image. To build it from this folder instead: docker compose up -d --build
+  image: ${MEDIAHUB_IMAGE:-faasfs/mediahub:0.0.1}
+  build: .
+  restart: unless-stopped
+  environment: &env
+    DATABASE_URL: postgresql://umh:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/umh
+    REDIS_URL: redis://redis:6379
+    APP_URL: ${APP_URL:?Set APP_URL in .env}
+    ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env}
+    TMDB_API_KEY: ${TMDB_API_KEY:-}
+    TVDB_API_KEY: ${TVDB_API_KEY:-}
+    TVDB_PIN: ${TVDB_PIN:-}
+    ANILIST_CLIENT_ID: ${ANILIST_CLIENT_ID:-}
+    ANILIST_TOKEN: ${ANILIST_TOKEN:-}
+    MAL_CLIENT_ID: ${MAL_CLIENT_ID:-}
+    IMDB_DATASETS_ENABLED: ${IMDB_DATASETS_ENABLED:-false}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-opus-5-6}
+    TRUST_PROXY: ${TRUST_PROXY:-false}
+    ARR_ALLOWED_HOSTS: ${ARR_ALLOWED_HOSTS:-}
+  # Lets the app reach Radarr/Sonarr on the Docker host as http://host.docker.internal:7878
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+services:
+  web:
+    <<: *app
+    ports: ["${PORT:-3000}:3000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+
+  worker:
+    <<: *app
+    command: ["node", "dist/worker.mjs"]
+    stop_grace_period: 30s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  migrate:
+    <<: *app
+    command: ["node", "node_modules/prisma/build/index.js", "migrate", "deploy"]
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: umh
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: umh
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U umh -d umh"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # noeviction: evicting keys would silently lose queued jobs
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: ["redis:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  postgres:
+  redis:
